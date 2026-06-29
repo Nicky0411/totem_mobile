@@ -27,6 +27,7 @@ public class RegressionTest {
         testJoin();
         testUnionIntersectExcept();
         testSelectDeputy();
+        testNonStrictSelectDeputy();
         testJoinDeputy();
         testUnionDeputy();
         testGroupDeputy();
@@ -241,6 +242,63 @@ public class RegressionTest {
             "|Alice               |85                  |\n");
     }
 
+    // ==================== SelectDeputy (非严格) ====================
+
+    static void testNonStrictSelectDeputy() {
+        section("SelectDeputy (non-strict)");
+        ddl("CREATE TABLE StudentNS (id INT, name STRING, score INT);");
+
+        // 非严格代理类：无 WHERE 条件，创建时为空
+        ddl("CREATE SELECTDEPUTY GoodStudentNS AS SELECT name, score FROM StudentNS;");
+        check("select * from GoodStudentNS;",
+            "GoodStudentNS\n" +
+            "|name                |score               |\n");
+
+        // 未指定 INTO 时仅插入源类，不传播到非严格代理类
+        ddl("INSERT INTO StudentNS VALUES (1, 'Alice', 90);");
+        check("select * from GoodStudentNS;",
+            "GoodStudentNS\n" +
+            "|name                |score               |\n");
+
+        // 显式指定 INTO，元组同时插入源类和代理类
+        ddl("INSERT INTO StudentNS VALUES (2, 'Bob', 85) INTO GoodStudentNS;");
+        check("select * from GoodStudentNS;",
+            "GoodStudentNS\n" +
+            "|name                |score               |\n" +
+            "|Bob                 |85                  |\n");
+
+        // 源类应包含两条记录
+        check("select * from StudentNS;",
+            "StudentNS\n" +
+            "|id                  |name                |score               |\n" +
+            "|1                   |Alice               |90                  |\n" +
+            "|2                   |Bob                 |85                  |\n");
+
+        // 验证删除传播：删除源元组时，代理类中的对应元组也应被删除
+        ddl("DELETE FROM StudentNS WHERE id = 2;");
+        check("select * from GoodStudentNS;",
+            "GoodStudentNS\n" +
+            "|name                |score               |\n");
+
+        // === INTO 校验测试 ===
+
+        // 校验1：对严格代理类使用 INTO 应报错
+        ddl("CREATE SELECTDEPUTY StrictNS AS SELECT name, score FROM StudentNS WHERE score > 80;");
+        execError("INSERT INTO StudentNS VALUES (3, 'Charlie', 95) INTO StrictNS;",
+            "INTO is not allowed for strict deputy class StrictNS");
+        ddl("DROP TABLE StrictNS;");
+
+        // 校验2：INTO 指定的代理类不属于该源类时应报错
+        ddl("CREATE TABLE TeacherNS (id INT, name STRING, subject STRING);");
+        execError("INSERT INTO TeacherNS VALUES (1, 'Smith', 'Math') INTO GoodStudentNS;",
+            "class GoodStudentNS is not a non-strict deputy of the source class");
+        ddl("DROP TABLE TeacherNS;");
+
+        // 清理
+        ddl("DROP TABLE GoodStudentNS;");
+        ddl("DROP TABLE StudentNS;");
+    }
+
     // ==================== JoinDeputy ====================
 
     static void testJoinDeputy() {
@@ -370,6 +428,38 @@ public class RegressionTest {
 
     static void exec(String sql) {
         try { Main.execute(sql); } catch (Exception e) {}
+    }
+
+    // 期望报错的 SQL：执行后检查 System.out 中是否出现预期错误信息
+    static void execError(String sql, String expectedError) {
+        try {
+            java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+            java.io.PrintStream ps = new java.io.PrintStream(baos, true, "UTF-8");
+            java.io.PrintStream oldOut = System.out;
+            System.setOut(ps);
+            try {
+                Main.execute(sql);
+            } finally {
+                System.setOut(oldOut);
+            }
+            String output = baos.toString("UTF-8");
+            if (output.contains(expectedError)) {
+                System.out.println("  [PASS] " + sql);
+                passed++;
+            } else {
+                System.out.println("  [FAIL] " + sql);
+                System.out.println("  --- expected error ---");
+                System.out.println("  " + expectedError);
+                System.out.println("  --- actual output ---");
+                System.out.println("  " + output.trim());
+                System.out.println("  ---");
+                failed++;
+            }
+        } catch (Exception e) {
+            System.out.println("  [FAIL] " + sql);
+            System.out.println("         " + e.getMessage());
+            failed++;
+        }
     }
 
     static void check(String sql, String expected) {

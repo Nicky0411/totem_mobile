@@ -28,7 +28,9 @@ import edu.whu.tmdb.storage.memory.SystemTable.DeputyRuleTableItem;
 import edu.whu.tmdb.storage.memory.SystemTable.DeputyTableItem;
 import edu.whu.tmdb.storage.memory.SystemTable.SwitchingTableItem;
 import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
+import net.sf.jsqlparser.statement.select.SelectBody;
 
 
 public class CreateDeputyClassImpl implements CreateDeputyClass {
@@ -51,14 +53,20 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
         Select selectStmt = stmt.getSelect();
         SelectResult selectResult = getSelectResult(selectStmt);
 
+        // 判断是否为非严格模式（selectdeputy 且无 WHERE 子句）
+        boolean isNonStrict = (deputyType == 0) && isNonStrictSelectDeputy(selectStmt);
+
         // 2.执行代理类创建
-        return createDeputyClassStreamLine(selectResult, deputyType, deputyClassName, selectStmt);
+        return createDeputyClassStreamLine(selectResult, deputyType, deputyClassName, selectStmt, isNonStrict);
     }
 
-    public boolean createDeputyClassStreamLine(SelectResult selectResult, int deputyType, String deputyClassName, Select selectStmt) throws TMDBException, IOException {
+    public boolean createDeputyClassStreamLine(SelectResult selectResult, int deputyType, String deputyClassName, Select selectStmt, boolean isNonStrict) throws TMDBException, IOException {
         int deputyId = createDeputyClass(deputyClassName, selectResult, deputyType);
-        createDeputyTableItem(selectResult, deputyType, deputyId, selectStmt);
-        createBiPointerTableItem(selectResult, deputyId,deputyType);
+        createDeputyTableItem(selectResult, deputyType, deputyId, selectStmt, isNonStrict);
+        // 非严格模式：不填充数据，初始为空
+        if (!isNonStrict) {
+            createBiPointerTableItem(selectResult, deputyId, deputyType);
+        }
         return true;
     }
 
@@ -115,18 +123,18 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
      * @param deputyType 代理规则
      * @param deputyId 代理类id
      */
-    public void createDeputyTableItem(SelectResult selectResult, int deputyType, int deputyId, Select selectStmt) throws TMDBException {
+    public void createDeputyTableItem(SelectResult selectResult, int deputyType, int deputyId, Select selectStmt, boolean isNonStrict) throws TMDBException {
         // 使用 HashSet 进行 classId 的去重
         HashSet<Integer> processedClassIds = new HashSet<>();
-    
+
         TupleList tpl = selectResult.getTpl();
         int tupleNum = tpl.tuplenum;
         String []deputyrule = new String[3];
         deputyrule[0] = selectStmt.toString();
         deputyrule[2] = "";
-        
+
         switch (deputyType) {
-            case 0:   deputyrule[1] = "selectdeputy"; break;
+            case 0:   deputyrule[1] = isNonStrict ? "nonstrict_selectdeputy" : "selectdeputy"; break;
             case 1:   deputyrule[1] = "joindeputy"; break;
             case 2:   deputyrule[1] = "uniondeputy"; break;
             case 3:   deputyrule[1] = "groupdeputy"; break;
@@ -400,6 +408,20 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
             res.add(collect.indexOf(s));
         }
         return res;
+    }
+
+    /**
+     * 判断是否为非严格 SelectDeputy（SELECT 语句中不含 WHERE 子句）
+     * @param selectStmt SELECT 语句
+     * @return true 表示非严格模式（无 WHERE 条件）
+     */
+    private boolean isNonStrictSelectDeputy(Select selectStmt) {
+        SelectBody selectBody = selectStmt.getSelectBody();
+        if (selectBody instanceof PlainSelect) {
+            PlainSelect plainSelect = (PlainSelect) selectBody;
+            return plainSelect.getWhere() == null;
+        }
+        return false;
     }
 }
 

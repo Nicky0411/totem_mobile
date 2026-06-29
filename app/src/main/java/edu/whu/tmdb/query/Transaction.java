@@ -151,6 +151,7 @@ public class Transaction {
 
     public SelectResult query(String k, int op, Statement stmt) {
         SelectResult selectResult = null;
+        lastError = null;
         try {
             // 获取生成语法树的类型，用于进一步判断
             String sqlType = stmt.getClass().getSimpleName();
@@ -203,10 +204,19 @@ public class Transaction {
         } catch (IOException e) {
             logger.error(e.getMessage(),e);
         } catch (TMDBException e) {
+            lastError = e.getErrorMessage();
             e.printError();
         }
 
         return selectResult;
+    }
+
+    /** 最近一次 TMDBException 的错误信息，供 UI 层读取 */
+    private String lastError = null;
+    public String getLastError() {
+        String msg = lastError;
+        lastError = null;
+        return msg;
     }
 
     public SelectResult joinquery(String k, int op, Statement stmt, TupleList inserttupleList) {

@@ -11,6 +11,7 @@ import java.util.Objects;
 
 import edu.whu.tmdb.query.Transaction;
 import edu.whu.tmdb.query.operations.Insert;
+import edu.whu.tmdb.query.operations.Exception.ErrorList;
 import edu.whu.tmdb.query.operations.Exception.TMDBException;
 import edu.whu.tmdb.query.operations.utils.MemConnect;
 import edu.whu.tmdb.query.operations.utils.SelectResult;
@@ -57,7 +58,58 @@ public class InsertImpl implements Insert {
 
         // tuplelist存储需要插入的tuple部分
         TupleList tupleList = selectResult.getTpl();
-        execute(table.getName(), attrNames, tupleList);
+
+        int classId = memConnect.getClassId(table.getName());
+        int attrNum = memConnect.getClassAttrnum(classId);
+        int[] attrIdList = memConnect.getAttridList(classId, attrNames);
+
+        // 逐条插入源类，同时记录源元组 ID 用于显式 INTO 处理
+        ArrayList<Integer> sourceTupleIds = new ArrayList<>();
+        for (Tuple tuple : tupleList.tuplelist) {
+            if (tuple.tuple.length != attrNames.size()){
+                throw new TMDBException(/*"Insert error: columns size doesn't match tuple size"*/);
+            }
+            int sid = insertOne(classId, attrNames, tuple, attrNum, attrIdList);
+            tupleIdList.add(sid);
+            sourceTupleIds.add(sid);
+        }
+
+        // 处理显式 INTO deputyClass（用户手动指定元组放入哪个代理类）
+        Table deputyTable = insertStmt.getDeputyTable();
+        if (deputyTable != null) {
+            int deputyClassId = memConnect.getClassId(deputyTable.getName());
+
+            // 校验1：代理类必须是该源类的非严格代理类
+            String deputyRule = deputyquery(classId, deputyClassId);
+            if (deputyRule.isEmpty()) {
+                throw new TMDBException(ErrorList.DEPUTY_NOT_FOUND_FOR_CLASS,
+                    deputyTable.getName());
+            }
+            if (!"nonstrict_selectdeputy".equals(deputyRule)) {
+                throw new TMDBException(ErrorList.INTO_NOT_ALLOWED_FOR_STRICT_DEPUTY,
+                    deputyTable.getName());
+            }
+
+            List<String> deputyAllColumns = memConnect.getColumns(deputyTable.getName());
+
+            for (int i = 0; i < tupleList.tuplelist.size(); i++) {
+                int sourceTupleId = sourceTupleIds.get(i);
+                Tuple sourceTuple = tupleList.tuplelist.get(i);
+
+                // 构建源属性 → 代理属性映射，提取代理类所需的值
+                HashMap<String, String> attrNameHashMap = getAttrNameHashMap(classId, deputyClassId, attrNames);
+                List<String> depCols = getDeputyColumns(attrNameHashMap, attrNames);
+                Tuple deputyTuple = getDeputyTuple(attrNameHashMap, sourceTuple, attrNames);
+
+                // 插入代理类
+                int deputyObjectId = executeOne(deputyClassId, depCols, deputyTuple);
+
+                // 建立双向指针
+                MemConnect.getBiPointerTableList().add(
+                    new BiPointerTableItem(classId, sourceTupleId, deputyClassId, deputyObjectId));
+            }
+        }
+
         return tupleIdList;
     }
 
@@ -246,6 +298,10 @@ public class InsertImpl implements Insert {
         // 2.2 将元组转换为代理类应有的形式
         if (!DeputyIdList.isEmpty()) {
             for (int deputyClassId : DeputyIdList) {
+                // 非严格代理类：跳过自动传播，仅当显式指定 INTO 时才插入
+                if (Objects.equals(deputyquery(classId, deputyClassId), "nonstrict_selectdeputy")) {
+                    continue;
+                }
                 String stmt = getdeputyrule(deputyClassId,0);
                 Transaction transaction = Transaction.getInstance();    // 创建一个事务实例
                 SelectResult selectResult = null;

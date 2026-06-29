@@ -42,8 +42,14 @@ public class Main {
                 SelectResult result = execute(sqlCommand);
                 if (result != null) {
                     return DbOperation.getResultString(result);
+                } else {
+                    // 检查是否有业务错误（如 INTO 校验失败）
+                    String lastError = Transaction.getInstance().getLastError();
+                    if (lastError != null) {
+                        return "Error: " + lastError;
+                    }
+                    return "success";
                 }
-                else return "success";
             } catch (Exception e) {
                 e.printStackTrace();
                 return "Error: " + e.getMessage();  // 返回错误信息
@@ -53,8 +59,8 @@ public class Main {
     }
 
     public static String[] execute_UI(String sqlCommands) {
-        // 按换行符分割多条指令
-        String[] commands = sqlCommands.split("\n");
+        // 按分号分割多条指令（支持跨行 SQL），忽略字符串内的分号
+        List<String> commands = splitBySemicolon(sqlCommands);
         List<String> results = new ArrayList<>();
 
         for (String command : commands) {
@@ -78,6 +84,49 @@ public class Main {
 
         // 转换为数组返回
         return results.toArray(new String[0]);
+    }
+
+    /**
+     * 按分号分割多条 SQL 语句，忽略单引号/双引号字符串内的分号。
+     * 支持跨行 SQL（不再按换行符粗暴切割）。
+     */
+    private static List<String> splitBySemicolon(String input) {
+        List<String> statements = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quoteChar = 0;  // 0 = 不在字符串内, '\'' = 单引号, '"' = 双引号
+
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+
+            if (quoteChar != 0) {
+                // 在字符串内：检查转义和结束
+                current.append(c);
+                if (c == '\\' && i + 1 < input.length()) {
+                    // 转义字符：跳过下一个字符
+                    i++;
+                    current.append(input.charAt(i));
+                } else if (c == quoteChar) {
+                    quoteChar = 0;  // 字符串结束
+                }
+            } else if (c == '\'' || c == '"') {
+                // 进入字符串
+                quoteChar = c;
+                current.append(c);
+            } else if (c == ';') {
+                // 分号：语句结束
+                statements.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(c);
+            }
+        }
+
+        // 最后一条语句（可能不以分号结尾）
+        if (current.length() > 0) {
+            statements.add(current.toString());
+        }
+
+        return statements;
     }
 
     public static void main(String[] args) throws IOException {

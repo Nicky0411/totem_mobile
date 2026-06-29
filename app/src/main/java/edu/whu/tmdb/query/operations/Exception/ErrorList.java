@@ -21,4 +21,6 @@ public class ErrorList {
     public static final int TYPE_IS_NOT_SUPPORTED       = 6;
     public static final int TYPE_DOES_NOT_MATCH         = 7;
     public static final int DUPLICATE_COLUMN_NAME       = 8;
+    public static final int INTO_NOT_ALLOWED_FOR_STRICT_DEPUTY = 9;
+    public static final int DEPUTY_NOT_FOUND_FOR_CLASS  = 10;
 }
