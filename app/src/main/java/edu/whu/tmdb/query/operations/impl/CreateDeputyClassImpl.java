@@ -222,15 +222,15 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
                 String dptDisplay = displayNames[i];
                 String oriName = null, type = null;
 
-                // 正则表达式匹配聚合函数，比如 min(age)
-                String regex = "(?i)^(avg|min|max|count|sum)\\((\\w+)\\)$";
+                // 正则表达式匹配聚合函数，比如 min(age)；COUNT(*) 特殊处理参数为 *
+                String regex = "(?i)^(avg|min|max|count|sum)\\((\\w+|\\*)\\)$";
                 Pattern pattern = Pattern.compile(regex);
                 Matcher matcher = pattern.matcher(dptExpr);
 
                 if (matcher.find()) {
                     // 有聚合函数
                     type = matcher.group(1).toLowerCase(); // 聚合类型
-                    oriName = matcher.group(2); // 原始字段名
+                    oriName = matcher.group(2); // 原始字段名（COUNT(*) 时为 "*"）
                 } else {
                     // 无聚合函数，默认 group
                     type = "groupdeputy";

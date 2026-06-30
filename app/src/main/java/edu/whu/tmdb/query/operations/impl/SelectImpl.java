@@ -401,14 +401,19 @@ public class SelectImpl implements edu.whu.tmdb.query.operations.Select {
         for (int idx = 0; idx < funcNames.size(); idx++) {
             int pi = pIndexs.get(idx);
             String func = funcNames.get(idx);
-            List<Double> temp = new ArrayList<Double>();
-            for (Tuple t : tpl.tuplelist) {
-                if(t.tuple[pi]!=null) {
-                    temp.add(Double.parseDouble((String) t.tuple[pi]));
+            // COUNT(*) 特殊处理：pi == -2 表示不需要具体列
+            if (pi == -2) {
+                res.tuple[idx + 1] = (double) tpl.tuplelist.size();
+            } else {
+                List<Double> temp = new ArrayList<Double>();
+                for (Tuple t : tpl.tuplelist) {
+                    if (t.tuple[pi] != null) {
+                        temp.add(Double.parseDouble((String) t.tuple[pi]));
+                    }
                 }
+                double d = solveList(func, temp);
+                res.tuple[idx + 1] = d;
             }
-            double d=solveList(func, temp);
-            res.tuple[idx + 1] = d;
         }
         return res;
     }

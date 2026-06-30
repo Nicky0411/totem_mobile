@@ -27,6 +27,9 @@ import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.schema.Table;
 import net.sf.jsqlparser.statement.Statement;
+import net.sf.jsqlparser.statement.select.PlainSelect;
+import net.sf.jsqlparser.statement.select.Select;
+import net.sf.jsqlparser.statement.select.SelectBody;
 
 public class InsertImpl implements Insert {
     private MemConnect memConnect;
@@ -355,7 +358,12 @@ public class InsertImpl implements Insert {
                         if(classId == sti.oriId && deputyClassId == sti.deputyId) {
                             if(!Objects.equals(sti.oriAttr, sti.deputyAttr)) { // 聚合列的源列名是不带聚合函数的，代理列名是带聚合函数的
                                 funcNames.add(sti.rule);
-                                pIndexs.add(memConnect.getAttrid(classId, sti.oriAttr));
+                                // COUNT(*) 的 oriAttr 为 "*"，不需要具体列索引
+                                if ("*".equals(sti.oriAttr)) {
+                                    pIndexs.add(-2);
+                                } else {
+                                    pIndexs.add(memConnect.getAttrid(classId, sti.oriAttr));
+                                }
                             }
                         }
                     }
@@ -377,13 +385,19 @@ public class InsertImpl implements Insert {
                     SelectImpl selecttemp = new SelectImpl();
                     Tuple t = selecttemp.aggOne(groupObj, changedList, funcNames, pIndexs);
 
-                    // 插入新的分组
+                    // HAVING 检查：聚合后是否仍然满足 HAVING 条件
+                    boolean satisfiesHaving = evaluateHaving(deputyClassId, t, deputyname, memConnect);
+
+                    // 插入新的分组（源类中该分组只有 1 条记录）
                     if(changedList.tuplenum == 1) {
-                        // 直接插入一条新记录，然后更新双指针表
-                        int inserttupleid= executeOne(deputyClassId, memConnect.getColumns(deputyname), t);
-                        MemConnect.getBiPointerTableList().add(new BiPointerTableItem(classId, tupleid, deputyClassId, inserttupleid));
+                        if (satisfiesHaving) {
+                            // 直接插入一条新记录，然后更新双指针表
+                            int inserttupleid = executeOne(deputyClassId, memConnect.getColumns(deputyname), t);
+                            MemConnect.getBiPointerTableList().add(new BiPointerTableItem(classId, tupleid, deputyClassId, inserttupleid));
+                        }
+                        // 不满足 HAVING：不插入代理元组
                     }
-                    // 插入已有的分组
+                    // 已有分组（可能已在代理中，也可能之前被 HAVING 排除）
                     else {
                         // 找到分组依据的代理对象id
                         TupleList oldDeputyTpl = memConnect.getTupleList(deputyClassId);
@@ -395,11 +409,42 @@ public class InsertImpl implements Insert {
                                 oldt = tempt;
                             }
                         }
-                        // 把新聚合结果给旧tuple
-                        UpdateImpl updatetemp = new UpdateImpl();
-                        updatetemp.updateOne(oldt, t);
-                        // 插入双指针表
-                        MemConnect.getBiPointerTableList().add(new BiPointerTableItem(classId, tupleid, deputyClassId, groupObjDptId));
+                        if (oldt != null) {
+                            // 分组已在代理类中
+                            if (satisfiesHaving) {
+                                // 仍满足 HAVING：更新聚合值
+                                UpdateImpl updatetemp = new UpdateImpl();
+                                updatetemp.updateOne(oldt, t);
+                                // 插入双指针表
+                                MemConnect.getBiPointerTableList().add(new BiPointerTableItem(classId, tupleid, deputyClassId, groupObjDptId));
+                            } else {
+                                // 不再满足 HAVING：删除代理元组及其关联
+                                // 删除 BiPointer 中所有关联此代理元组的条目
+                                java.util.Iterator<BiPointerTableItem> iter = MemConnect.getBiPointerTableList().iterator();
+                                while (iter.hasNext()) {
+                                    BiPointerTableItem bp = iter.next();
+                                    if (bp.deputyobjectid == groupObjDptId) {
+                                        iter.remove();
+                                    }
+                                }
+                                // 删除 ObjectTable 条目并标记元组删除
+                                memConnect.DeleteTuple(groupObjDptId);
+                                java.util.Iterator<ObjectTableItem> oIter = MemConnect.getObjectTableList().iterator();
+                                while (oIter.hasNext()) {
+                                    if (oIter.next().tupleid == groupObjDptId) {
+                                        oIter.remove();
+                                    }
+                                }
+                                // 不添加 BiPointer（代理元组已删除）
+                            }
+                        } else {
+                            // 分组之前不在代理类中（被 HAVING 排除），现在检查是否满足
+                            if (satisfiesHaving) {
+                                int inserttupleid = executeOne(deputyClassId, memConnect.getColumns(deputyname), t);
+                                MemConnect.getBiPointerTableList().add(new BiPointerTableItem(classId, tupleid, deputyClassId, inserttupleid));
+                            }
+                            // 仍不满足：不插入
+                        }
                     }
                 }
                 else {
@@ -431,6 +476,54 @@ public class InsertImpl implements Insert {
 
         }
         return tupleid;
+    }
+
+    /**
+     * 评估单个聚合元组是否满足 HAVING 条件。
+     * @return true 如果满足 HAVING（或无 HAVING），false 如果不满足
+     */
+    public static boolean evaluateHaving(int deputyClassId, Tuple aggregatedTuple,
+                                          String deputyClassName, MemConnect memConnect) {
+        String stmt = getdeputyrule(deputyClassId, 0);
+        try {
+            ByteArrayInputStream bais = new ByteArrayInputStream(stmt.getBytes());
+            Statement stmtObj = CCJSqlParserUtil.parse(bais);
+            if (stmtObj instanceof Select) {
+                SelectBody body = ((Select) stmtObj).getSelectBody();
+                if (body instanceof PlainSelect) {
+                    PlainSelect ps = (PlainSelect) body;
+                    if (ps.getHaving() != null) {
+                        // 构建临时 SelectResult：attrname 使用 SELECT 表达式的原始文本
+                        int colCount = ps.getSelectItems().size();
+                        SelectResult tempResult = new SelectResult(colCount);
+                        for (int i = 0; i < colCount; i++) {
+                            net.sf.jsqlparser.statement.select.SelectItem si = ps.getSelectItems().get(i);
+                            String exprText;
+                            if (si instanceof net.sf.jsqlparser.statement.select.SelectExpressionItem) {
+                                exprText = ((net.sf.jsqlparser.statement.select.SelectExpressionItem) si)
+                                        .getExpression().toString();
+                            } else {
+                                exprText = si.toString();
+                            }
+                            tempResult.getAttrname()[i] = exprText;
+                            tempResult.getAlias()[i] = exprText;
+                            tempResult.getType()[i] = "";
+                            tempResult.getClassName()[i] = deputyClassName;
+                        }
+                        TupleList tpl = new TupleList();
+                        tpl.addTuple(aggregatedTuple);
+                        tempResult.setTpl(tpl);
+                        // 用 Where 评估 HAVING 表达式
+                        Where havingFilter = new Where();
+                        SelectResult filtered = havingFilter.execute(ps.getHaving(), tempResult);
+                        return filtered.getTpl().tuplelist.size() > 0;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("evaluateHaving error: " + e.getMessage());
+        }
+        return true; // 无 HAVING 或解析失败时默认满足
     }
 
     /**

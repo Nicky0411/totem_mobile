@@ -210,7 +210,11 @@ public class DeleteImpl implements Delete {
                             if(classId == sti.oriId && deputyClassId == sti.deputyId) {
                                 if(!Objects.equals(sti.oriAttr, sti.deputyAttr)) { // 聚合列的源列名是不带聚合函数的，代理列名是带聚合函数的
                                     funcNames.add(sti.rule);
-                                    pIndexs.add(memConnect.getAttrid(classId, sti.oriAttr));
+                                    if ("*".equals(sti.oriAttr)) {
+                                        pIndexs.add(-2);
+                                    } else {
+                                        pIndexs.add(memConnect.getAttrid(classId, sti.oriAttr));
+                                    }
                                 }
                             }
                         }
@@ -236,10 +240,17 @@ public class DeleteImpl implements Delete {
                             // 算新的聚合结果
                             SelectImpl selecttemp = new SelectImpl();
                             Tuple t = selecttemp.aggOne(groupObj, changedList, funcNames, pIndexs);
-                            
-                            // 把新聚合结果给旧tuple
-                            UpdateImpl updatetemp = new UpdateImpl();
-                            updatetemp.updateOne(tuple, t);
+
+                            // HAVING 检查
+                            String deputyname = memConnect.getClassName(deputyClassId);
+                            if (!InsertImpl.evaluateHaving(deputyClassId, t, deputyname, memConnect)) {
+                                // 不再满足 HAVING：删除代理元组
+                                deputyTupleList.addTuple(tuple);
+                            } else {
+                                // 仍满足 HAVING：更新聚合值
+                                UpdateImpl updatetemp = new UpdateImpl();
+                                updatetemp.updateOne(tuple, t);
+                            }
 
                             // 因为实际上没有删除，所以不用递归
                         }

@@ -26,6 +26,7 @@ import edu.whu.tmdb.storage.memory.TupleList;
 import edu.whu.tmdb.storage.memory.SystemTable.BiPointerTableItem;
 import edu.whu.tmdb.storage.memory.SystemTable.DeputyRuleTableItem;
 import edu.whu.tmdb.storage.memory.SystemTable.DeputyTableItem;
+import edu.whu.tmdb.storage.memory.SystemTable.ObjectTableItem;
 import edu.whu.tmdb.storage.memory.SystemTable.SwitchingTableItem;
 import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.expression.BinaryExpression;
@@ -204,6 +205,8 @@ public class UpdateImpl implements Update {
                 deputyTupleList.addTuple(tuple);
             }
         }
+        // 即使无代理元组受影响，也要检查是否有分组重新满足 HAVING
+        checkReappearingGroups(classId, updateIdList, memConnect);
         if (deputyTupleIdList.isEmpty()) { return; }
 
         // 3.获取deputyTupleId->...的哈希映射列表 
@@ -373,7 +376,11 @@ public class UpdateImpl implements Update {
                     if(classId == sti.oriId && deputyClassId == sti.deputyId) {
                         if(!Objects.equals(sti.oriAttr, sti.deputyAttr)) { // 聚合列的源列名是不带聚合函数的，代理列名是带聚合函数的
                             funcNames.add(sti.rule);
-                            pIndexs.add(memConnect.getAttrid(classId, sti.oriAttr));
+                            if ("*".equals(sti.oriAttr)) {
+                                pIndexs.add(-2);
+                            } else {
+                                pIndexs.add(memConnect.getAttrid(classId, sti.oriAttr));
+                            }
                         }
                     }
                 }
@@ -503,10 +510,104 @@ public class UpdateImpl implements Update {
                         }
                     }
                 }
-                else { // 组内更新，新的结果已经求出，直接update一条tuple即可
-                    updateOne(tuple, t);
+                else { // 组内更新，新的结果已经求出，检查 HAVING 后更新
+                    String dptName = memConnect.getClassName(deputyClassId);
+                    if (!InsertImpl.evaluateHaving(deputyClassId, t, dptName, memConnect)) {
+                        // 不再满足 HAVING：删除此代理元组及其关联
+                        java.util.Iterator<BiPointerTableItem> iter = MemConnect.getBiPointerTableList().iterator();
+                        while (iter.hasNext()) {
+                            BiPointerTableItem bp = iter.next();
+                            if (bp.deputyobjectid == tuple.tupleId) {
+                                iter.remove();
+                            }
+                        }
+                        memConnect.DeleteTuple(tuple.tupleId);
+                        java.util.Iterator<ObjectTableItem> oIter = MemConnect.getObjectTableList().iterator();
+                        while (oIter.hasNext()) {
+                            if (oIter.next().tupleid == tuple.tupleId) {
+                                oIter.remove();
+                            }
+                        }
+                    } else {
+                        updateOne(tuple, t);
+                    }
                 }
-            
+
+            }
+        }
+
+        // 检查是否有分组在更新后重新满足 HAVING（之前被 HAVING 排除的分组）
+        checkReappearingGroups(classId, updateIdList, memConnect);
+    }
+
+    private void checkReappearingGroups(int classId, ArrayList<Integer> updateIdList, MemConnect memConnect) throws TMDBException {
+        ArrayList<Integer> allDeputies = memConnect.getDeputyIdList(classId);
+        for (int deputyId : allDeputies) {
+            if (!"groupdeputy".equals(InsertImpl.getdeputyrule(deputyId, 1))) continue;
+
+            String groupAttr = null;
+            for (SwitchingTableItem sti : MemConnect.getSwitchingTableList()) {
+                if (sti.oriId == classId && sti.deputyId == deputyId && "groupdeputy".equals(sti.rule)) {
+                    groupAttr = sti.oriAttr;
+                    break;
+                }
+            }
+            if (groupAttr == null) continue;
+            int groupAttrIdx = memConnect.getAttrid(classId, groupAttr);
+
+            Set<Object> changedGroupValues = new HashSet<>();
+            for (int uid : updateIdList) {
+                Tuple t = memConnect.GetTuple(uid);
+                if (t != null && t.tuple.length > groupAttrIdx) {
+                    changedGroupValues.add(t.tuple[groupAttrIdx]);
+                }
+            }
+
+            String deputyName = memConnect.getClassName(deputyId);
+            TupleList existingDeputy = memConnect.getTupleList(deputyId);
+
+            ArrayList<String> funcNames = new ArrayList<>();
+            ArrayList<Integer> pIndexs = new ArrayList<>();
+            for (SwitchingTableItem sti : MemConnect.getSwitchingTableList()) {
+                if (classId == sti.oriId && deputyId == sti.deputyId) {
+                    if (!Objects.equals(sti.oriAttr, sti.deputyAttr)) {
+                        funcNames.add(sti.rule);
+                        if ("*".equals(sti.oriAttr)) {
+                            pIndexs.add(-2);
+                        } else {
+                            pIndexs.add(memConnect.getAttrid(classId, sti.oriAttr));
+                        }
+                    }
+                }
+            }
+
+            for (Object gObj : changedGroupValues) {
+                boolean inDeputy = false;
+                for (Tuple dt : existingDeputy.tuplelist) {
+                    if (Objects.equals(dt.tuple[0], gObj)) { inDeputy = true; break; }
+                }
+                if (inDeputy) continue;
+
+                try {
+                    String groupObjStr = gObj.toString();
+                    if (!groupObjStr.matches("-?\\d+(\\.\\d+)?")) { groupObjStr = "'" + groupObjStr + "'"; }
+                    String sql = "select * from " + memConnect.getClassName(classId) + " where " + groupAttr + " = " + groupObjStr + ";";
+                    ByteArrayInputStream bais = new ByteArrayInputStream(sql.getBytes());
+                    Statement stmt = CCJSqlParserUtil.parse(bais);
+                    SelectResult sr = Transaction.getInstance().query("", -1, stmt);
+                    if (sr != null && sr.getTpl().tuplenum > 0) {
+                        SelectImpl stemp = new SelectImpl();
+                        Tuple aggT = stemp.aggOne(gObj, sr.getTpl(), funcNames, pIndexs);
+                        if (InsertImpl.evaluateHaving(deputyId, aggT, deputyName, memConnect)) {
+                            InsertImpl itemp = new InsertImpl();
+                            int newId = itemp.executeOne(deputyId, memConnect.getColumns(deputyName), aggT);
+                            for (Tuple srcT : sr.getTpl().tuplelist) {
+                                MemConnect.getBiPointerTableList().add(
+                                    new BiPointerTableItem(classId, srcT.tupleId, deputyId, newId));
+                            }
+                        }
+                    }
+                } catch (Exception e) { e.printStackTrace(); }
             }
         }
     }
