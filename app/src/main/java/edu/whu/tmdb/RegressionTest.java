@@ -280,6 +280,21 @@ public class RegressionTest {
             "GoodStudentNS\n" +
             "|name                |score               |\n");
 
+        // 验证更新传播：更新关联代理类的源元组时，代理类属性同步更新
+        ddl("INSERT INTO StudentNS VALUES (2, 'Bob', 85) INTO GoodStudentNS;");
+        ddl("UPDATE StudentNS SET score = 95 WHERE id = 2;");
+        check("select * from GoodStudentNS;",
+            "GoodStudentNS\n" +
+            "|name                |score               |\n" +
+            "|Bob                 |95                  |\n");
+
+        // 更新未关联代理类的元组（id=1 未 INTO GoodStudentNS），代理类不受影响
+        ddl("UPDATE StudentNS SET score = 60 WHERE id = 1;");
+        check("select * from GoodStudentNS;",
+            "GoodStudentNS\n" +
+            "|name                |score               |\n" +
+            "|Bob                 |95                  |\n");
+
         // === INTO 校验测试 ===
 
         // 校验1：对严格代理类使用 INTO 应报错

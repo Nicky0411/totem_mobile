@@ -137,6 +137,11 @@ public class SelectImpl implements edu.whu.tmdb.query.operations.Select {
             GroupBy groupBy = new GroupBy();
             HashMap<Object, ArrayList<Tuple>> hashMap = groupBy.groupBy(plainSelect, selectResult);
             selectResult = groupByElicit(plainSelect, hashMap, selectResult);
+            // 处理 HAVING 子句
+            if (plainSelect.getHaving() != null) {
+                Where havingFilter = new Where();
+                selectResult = havingFilter.execute(plainSelect.getHaving(), selectResult);
+            }
         }
         else {//然后通过selectItem提取想要的列
             selectResult = projection(plainSelect, selectResult);
@@ -175,6 +180,11 @@ public class SelectImpl implements edu.whu.tmdb.query.operations.Select {
             GroupBy groupBy = new GroupBy();
             HashMap<Object, ArrayList<Tuple>> hashMap = groupBy.groupBy(plainSelect, selectResult);
             selectResult = groupByElicit(plainSelect, hashMap, selectResult);
+            // 处理 HAVING 子句
+            if (plainSelect.getHaving() != null) {
+                Where havingFilter = new Where();
+                selectResult = havingFilter.execute(plainSelect.getHaving(), selectResult);
+            }
         }
         else {//然后通过selectItem提取想要的列
             selectResult = projection(plainSelect, selectResult);
@@ -232,14 +242,14 @@ public class SelectImpl implements edu.whu.tmdb.query.operations.Select {
 //            这里是针对selectItem是表达式的判定，a或者a+2或者a+b*c都会被认定为表达式
             if(selectItemList.get(i).getClass().getSimpleName().equals("SelectExpressionItem")){
                 SelectExpressionItem selectItem=(SelectExpressionItem) selectItemList.get(i);
-                //如果有alias 例如a*b as c则需要将输出的getAttrname()改成别名
+                // alias 存别名（用于显示），attrname 存表达式文本（用于 HAVING/WHERE 匹配）
                 if(selectItem.getAlias()!=null){
                     result.getAlias()[i]=selectItem.getAlias().getName();
-                    result.getAttrname()[i]=selectItem.getAlias().getName();
+                    result.getAttrname()[i]=selectItem.getExpression().toString();
                 }
                 else {
                     result.getAlias()[i]=selectItem.toString();
-                    result.getAttrname()[i]=selectItem.toString();
+                    result.getAttrname()[i]=selectItem.getExpression().toString();
                 }
                 ArrayList<Object> thisColumn=new ArrayList<>();
                 if(selectItem.getExpression().toString().equals(groupByElement)
@@ -252,46 +262,62 @@ public class SelectImpl implements edu.whu.tmdb.query.operations.Select {
                 else{
                     Function func = (Function) selectItem.getExpression();
                     String funcName = func.getName();
-                    String p = func.getParameters().getExpressions().get(0).toString();
-                    int pIndex=-1;
-                    for (int j = 0; j < selectResult.getAttrname().length; j++) {
-                        if(p.equals(selectResult.getAttrname()[j])
-                        || p.equals(selectResult.getAlias()[j])){
-                            pIndex=j;
+                    // 处理 COUNT(*) / COUNT(1) 等无具体列的参数
+                    String p = "*";
+                    if (func.getParameters() != null
+                            && func.getParameters().getExpressions() != null
+                            && !func.getParameters().getExpressions().isEmpty()) {
+                        p = func.getParameters().getExpressions().get(0).toString();
+                    }
+                    int pIndex = -1;
+                    if ("*".equals(p) && "count".equalsIgnoreCase(funcName)) {
+                        // COUNT(*): 不需要具体列索引，直接统计每组元组个数
+                        pIndex = -2;  // 特殊标记
+                    } else {
+                        for (int j = 0; j < selectResult.getAttrname().length; j++) {
+                            if (p.equals(selectResult.getAttrname()[j])
+                            || p.equals(selectResult.getAlias()[j])) {
+                                pIndex = j;
+                            }
                         }
                     }
-                    if(pIndex==-1){
+                    if (pIndex == -1) {
                         throw new TMDBException(/*2, p*/);
                     }
-                    thisColumn=solveAggregationFunction(resultMap,funcName,pIndex);
+                    thisColumn = solveAggregationFunction(resultMap, funcName, pIndex);
                 }
-                int tempI=-1;
-                Column column = map.get(selectItem).get(0);
-                for (int j = 0; j < selectResult.getClassName().length; j++) {
-                    if(column.getTable()!=null){
-                        if((selectResult.getClassName()[j].equals(column.getTable().getName())
-                                || selectResult.getAlias()[j].equals(column.getTable().getName()))
-                                && selectResult.getAttrname()[j].equals(column.getColumnName())){
-                            tempI=j;
-                            break;
+                int tempI = -1;
+                if (!map.get(selectItem).isEmpty()) {
+                    Column column = map.get(selectItem).get(0);
+                    for (int j = 0; j < selectResult.getClassName().length; j++) {
+                        if (column.getTable() != null) {
+                            if ((selectResult.getClassName()[j].equals(column.getTable().getName())
+                                    || selectResult.getAlias()[j].equals(column.getTable().getName()))
+                                    && selectResult.getAttrname()[j].equals(column.getColumnName())) {
+                                tempI = j;
+                                break;
+                            }
+                        } else {
+                            if (selectResult.getAttrname()[j].equals(column.getColumnName())) {
+                                tempI = j;
+                                break;
+                            }
                         }
                     }
-                    else{
-                        if(selectResult.getAttrname()[j].equals(column.getColumnName())){
-                            tempI=j;
-                            break;
-                        }
-                    }
+                }
+                // COUNT(*) 等无列参数的函数，使用默认索引 0
+                if (tempI == -1) {
+                    tempI = 0;
                 }
 
-                for(int j=0;j<resTupleList.tuplelist.size();j++){
-                    resTupleList.tuplelist.get(j).tuple[i]=thisColumn.get(j);
-                    resTupleList.tuplelist.get(j).tupleIds[i]=selectResult.getTpl().tuplelist.get(j).tupleIds[tempI];
+                for (int j = 0; j < resTupleList.tuplelist.size(); j++) {
+                    resTupleList.tuplelist.get(j).tuple[i] = thisColumn.get(j);
+                    resTupleList.tuplelist.get(j).tupleIds[i] = selectResult.getTpl().tuplelist.get(j).tupleIds[tempI];
                 }
 
-                result.getType()[i]=selectResult.getType()[tempI];
-                result.getAttrid()[i]=i;
-                result.getClassName()[i]=selectResult.getClassName()[tempI];
+                result.getType()[i] = selectResult.getType()[tempI];
+                result.getAttrid()[i] = i;
+                result.getClassName()[i] = selectResult.getClassName()[tempI];
                 i++;
             }
         }
@@ -323,14 +349,19 @@ public class SelectImpl implements edu.whu.tmdb.query.operations.Select {
         for (Object k :
                 resultMap.keySet()) {
             ArrayList<Tuple> tuples = resultMap.get(k);
-            List<Double> temp=new ArrayList<Double>();
-            for (Tuple t : tuples) {
-                if(t.tuple[pIndex]!=null) {
-                    temp.add(Double.parseDouble((String) t.tuple[pIndex]));
+            if (pIndex == -2) {
+                // COUNT(*)：直接统计每组元组个数
+                res.add((double) tuples.size());
+            } else {
+                List<Double> temp = new ArrayList<Double>();
+                for (Tuple t : tuples) {
+                    if (t.tuple[pIndex] != null) {
+                        temp.add(Double.parseDouble((String) t.tuple[pIndex]));
+                    }
                 }
+                double d = solveList(funcName, temp);
+                res.add(d);
             }
-            double d=solveList(funcName,temp);
-            res.add(d);
         }
         return res;
     }

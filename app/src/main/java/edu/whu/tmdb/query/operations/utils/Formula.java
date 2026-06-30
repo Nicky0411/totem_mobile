@@ -54,8 +54,33 @@ public class Formula {
             case "SignedExpression":
                 dataList = signedExpression((SignedExpression) expression, selectResult);
                 break;
+            case "Function":
+                dataList = function((net.sf.jsqlparser.expression.Function) expression, selectResult);
+                break;
         }
         return dataList;
+    }
+
+    /** 处理聚合函数表达式（如 AVG(salary)），用于 HAVING 子句等场景 */
+    private ArrayList<Object> function(net.sf.jsqlparser.expression.Function func, SelectResult selectResult) throws TMDBException {
+        String funcStr = func.toString();
+        int index = -1;
+        // 在 attrname 和 alias 中查找匹配的列
+        for (int i = 0; i < selectResult.getAttrname().length; i++) {
+            if (funcStr.equals(selectResult.getAttrname()[i])
+                    || funcStr.equals(selectResult.getAlias()[i])) {
+                index = i;
+                break;
+            }
+        }
+        if (index == -1) {
+            throw new TMDBException(/*"function column not found: " + funcStr*/);
+        }
+        ArrayList<Object> res = new ArrayList<>();
+        for (Tuple tuple : selectResult.getTpl().tuplelist) {
+            res.add(tuple.tuple[index]);
+        }
+        return res;
     }
 
     private ArrayList<Object> StringValue(StringValue expression, SelectResult selectResult) {

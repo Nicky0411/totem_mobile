@@ -78,8 +78,9 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
      * @return 新建代理类ID
      */
     private int createDeputyClass(String deputyClassName, SelectResult selectResult, int deputyRule) throws TMDBException {
-        // 如果SelectResult属性名重复，抛出异常
-        List<String> attrNamesList = Arrays.asList(selectResult.getAttrname());
+        // 显示名优先使用别名（如 avg_sal），否则使用表达式文本
+        String[] displayNames = getDisplayNames(selectResult);
+        List<String> attrNamesList = Arrays.asList(displayNames);
 
         HashSet<String> attrNamesSet = new HashSet<>();
         for (String attrName : attrNamesList) {
@@ -88,11 +89,11 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
                 throw new TMDBException(ErrorList.DUPLICATE_COLUMN_NAME, attrName); // 传递重复的属性名称作为参数
             }
         }
-        
+
         MemConnect.getClassTable().maxid++;
         int deputyClassId = MemConnect.getClassTable().maxid; // 获取下一个可用的类ID
         int attrNum = selectResult.getClassName().length; // 获取属性个数
-    
+
         // 判断类名的唯一性（要满足唯一性约束）
         for (ClassTableItem item : MemConnect.getClassTableList()) {
             if (item.classname.equals(deputyClassName)) {
@@ -107,14 +108,27 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
             AttributeTableItem attributeTableItem = new AttributeTableItem(
                 deputyClassId,
                 i,
-                selectResult.getAttrname()[i],
+                displayNames[i],
                 selectResult.getType()[i],
                 "" // 别名暂时为空
             );
             MemConnect.getAttributeTableList().add(attributeTableItem);
         }
-    
+
         return deputyClassId;
+    }
+
+    /** 获取用于显示/存储的列名：优先别名，否则表达式文本 */
+    private String[] getDisplayNames(SelectResult selectResult) {
+        String[] displayNames = new String[selectResult.getAttrname().length];
+        for (int i = 0; i < displayNames.length; i++) {
+            if (selectResult.getAlias()[i] != null && !selectResult.getAlias()[i].isEmpty()) {
+                displayNames[i] = selectResult.getAlias()[i];
+            } else {
+                displayNames[i] = selectResult.getAttrname()[i];
+            }
+        }
+        return displayNames;
     }
 
     /**
@@ -201,13 +215,17 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
                 processedClassIds.add(originId);
             }
             int attrNum = selectResult.getClassName().length;
+            String[] displayNames = getDisplayNames(selectResult);
             for (int i = 0; i < attrNum; i++) {
-                String dptName = selectResult.getAttrname()[i], oriName = null, type = null;
+                // 用表达式文本做正则匹配（如 COUNT(id)），显示名用于 SwitchingTable
+                String dptExpr = selectResult.getAttrname()[i];
+                String dptDisplay = displayNames[i];
+                String oriName = null, type = null;
 
                 // 正则表达式匹配聚合函数，比如 min(age)
                 String regex = "(?i)^(avg|min|max|count|sum)\\((\\w+)\\)$";
                 Pattern pattern = Pattern.compile(regex);
-                Matcher matcher = pattern.matcher(dptName);
+                Matcher matcher = pattern.matcher(dptExpr);
 
                 if (matcher.find()) {
                     // 有聚合函数
@@ -216,7 +234,7 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
                 } else {
                     // 无聚合函数，默认 group
                     type = "groupdeputy";
-                    oriName = dptName;
+                    oriName = dptExpr;
                 }
                  // 创建 SwitchingTableItem
                 SwitchingTableItem switchingTableItem = new SwitchingTableItem(
@@ -225,7 +243,7 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
                 oriName, // 源类属性名称
                 deputyId, // 代理类 ID
                 i, // 代理类属性 ID
-                dptName, // 代理类属性名称
+                dptDisplay, // 代理类属性名称（使用显示名）
                 type // 代理规则
             );
             MemConnect.getSwitchingTableList().add(switchingTableItem);
@@ -278,7 +296,8 @@ public class CreateDeputyClassImpl implements CreateDeputyClass {
         // 遍历 tuplelist 查找 tuple 对象，找到对应的 tupleId
         TupleList tpl = selectResult.getTpl();
         int objectNum = tpl.tuplenum;
-        List<String> attrNamesList = Arrays.asList(selectResult.getAttrname());
+        String[] displayNames = getDisplayNames(selectResult);
+        List<String> attrNamesList = Arrays.asList(displayNames);
         HashSet<String> processedClassNames = new HashSet<>();
         if (deputyType == 2) {  //union类建表方法 
             for (int i = 0; i < objectNum; i++) {

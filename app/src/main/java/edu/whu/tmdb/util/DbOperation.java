@@ -31,7 +31,8 @@ public class DbOperation {
         // 获取 className 和第一个 classId
         StringBuilder tableHeader = new StringBuilder("|");
         for (int i = 0; i < result.getAttrname().length; i++) {
-            tableHeader.append(String.format("%-20s", result.getClassName()[i] + "." + result.getAttrname()[i])).append("|");
+            String displayName = (result.getAlias()[i] != null && !result.getAlias()[i].isEmpty()) ? result.getAlias()[i] : result.getAttrname()[i];
+            tableHeader.append(String.format("%-20s", result.getClassName()[i] + "." + displayName)).append("|");
         }
         boolean isunion=result.getisUnion();
         // 输出表头，确保没有多余的换行符
@@ -127,7 +128,8 @@ public class DbOperation {
         // 获取 className 和第一个 classId
         StringBuilder tableHeader = new StringBuilder("|");
         for (int i = 0; i < result.getAttrname().length; i++) {
-            tableHeader.append(String.format("%-20s", result.getAttrname()[i])).append("|");
+            String displayName = (result.getAlias()[i] != null && !result.getAlias()[i].isEmpty()) ? result.getAlias()[i] : result.getAttrname()[i];
+            tableHeader.append(String.format("%-20s", displayName)).append("|");
         }
         resultString.append(result.getClassName()[0]).append("\n");
         resultString.append(tableHeader.toString()).append("\n");

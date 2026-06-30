@@ -362,7 +362,9 @@ public class InsertImpl implements Insert {
 
                     // 执行对分组依据的查询（如果有索引，那么效率为log复杂度）
                     try {
-                        String sql = "select * from " + memConnect.getClassName(classId) + " where " + groupAttr + " = " + groupObj.toString() + ";";
+                        String groupObjStr = groupObj.toString();
+                        if (!groupObjStr.matches("-?\\d+(\\.\\d+)?")) { groupObjStr = "'" + groupObjStr + "'"; }
+                        String sql = "select * from " + memConnect.getClassName(classId) + " where " + groupAttr + " = " + groupObjStr + ";";
                         ByteArrayInputStream byteArrayInputStream = new ByteArrayInputStream(sql.getBytes());
                         Statement selectstmt = CCJSqlParserUtil.parse(byteArrayInputStream);
                         selectResult = transaction.query("", -1, selectstmt);

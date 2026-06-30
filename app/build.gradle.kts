@@ -58,6 +58,7 @@ tasks.register<JavaExec>("runTest") {
     mainClass.set("edu.whu.tmdb.CrossClassQueryTest")
 }
 
+
 tasks.register<JavaExec>("runRegressionTest") {
     dependsOn("compileDebugJavaWithJavac")
     systemProperty("file.encoding", "UTF-8")

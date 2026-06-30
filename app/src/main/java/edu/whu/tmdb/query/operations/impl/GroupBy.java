@@ -33,27 +33,38 @@ public class GroupBy {
 
     private HashMap<Object, ArrayList<Tuple>> execute(GroupByElement groupBy, SelectResult selectResult) throws TMDBException {
         HashMap<Object, ArrayList<Tuple>> map = new HashMap<>();
-        int i=groupByIndex(groupBy,selectResult.getAlias(),selectResult.getAttrname());
-        if(i==-1){
+        int i = groupByIndex(groupBy, selectResult.getAlias(), selectResult.getAttrname());
+        if (i == -1) {
             throw new TMDBException(/*"group by element doesn't exist"*/);
         }
-        HashSet<String> groupByElement=new HashSet<>();
         for (Tuple tuple : selectResult.getTpl().tuplelist) {
-            map.putIfAbsent(tuple.tuple[i],new ArrayList<>());
+            map.putIfAbsent(tuple.tuple[i], new ArrayList<>());
             map.get(tuple.tuple[i]).add(tuple);
         }
         return map;
     }
 
     private int groupByIndex(GroupByElement groupBy, String[] alias, String[] attrname) {
-        String groupByElement = groupBy.getGroupByExpressionList().getExpressions().get(0).toString();
+        // 兼容多种 GROUP BY 表达式存储方式
+        String groupByElement = null;
+        if (groupBy.getGroupByExpressionList() != null
+                && groupBy.getGroupByExpressionList().getExpressions() != null
+                && !groupBy.getGroupByExpressionList().getExpressions().isEmpty()) {
+            groupByElement = groupBy.getGroupByExpressionList().getExpressions().get(0).toString();
+        } else if (groupBy.getGroupByExpressions() != null
+                && !groupBy.getGroupByExpressions().isEmpty()) {
+            groupByElement = groupBy.getGroupByExpressions().get(0).toString();
+        }
+        if (groupByElement == null) {
+            return -1;
+        }
         for (int i = 0; i < alias.length; i++) {
-            if (groupByElement.toString().equals(alias[i])) {
+            if (groupByElement.equals(alias[i])) {
                 return i;
             }
         }
         for (int i = 0; i < attrname.length; i++) {
-            if(groupByElement.toString().equals(attrname[i])){
+            if (groupByElement.equals(attrname[i])) {
                 return i;
             }
         }
